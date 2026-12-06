@@ -13,11 +13,17 @@ fn validate_extension(file_path: &str, format: &str) -> Result<(), String> {
 
     let format_lower = format.to_lowercase();
     let is_mismatch = match format_lower.as_str() {
+        "text" => extension != "txt",
         "json" => extension != "json",
         "geojson" => extension != "geojson" && extension != "json",
         "csv" => extension != "csv",
         "kml" => extension != "kml",
-        _ => false,
+        _ => {
+            return Err(format!(
+                "Unknown output format '{}'. Supported formats: text, json, geojson, csv, kml",
+                format
+            ));
+        }
     };
 
     if is_mismatch {
@@ -30,11 +36,85 @@ fn validate_extension(file_path: &str, format: &str) -> Result<(), String> {
     }
 }
 
+/// Checks a format name against the formats a command supports, so an
+/// unsupported value fails before any API call is made.
+fn validate_format(format: &str, supported: &[&str]) -> Result<(), String> {
+    if supported.contains(&format.to_lowercase().as_str()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Unknown output format '{}'. Supported formats: {}",
+            format,
+            supported.join(", ")
+        ))
+    }
+}
+
+/// Formats one breakdown row of a location score.
+fn format_category_row(category: &mapradar::models::CategoryScore) -> String {
+    let avg_rating = match category.average_rating {
+        Some(rating) => format!("{:.1}", rating),
+        None => "N/A".to_string(),
+    };
+    let nearest = match category.nearest_distance_km {
+        Some(distance) => format!("{:>4.1} km", distance),
+        None => "    none".to_string(),
+    };
+
+    format!(
+        "{:<15} | Score: {:>5.1} | Count: {:>2} | Nearest: {} | Avg Rating: {}",
+        category.category, category.score, category.count_within_radius, nearest, avg_rating
+    )
+}
+
+/// Renders a location score as plain text, for writing to a file.
+fn render_score_summary(score: &mapradar::models::LocationScore, radius: f64) -> String {
+    let mut summary = String::from("=== Location Score ===\n");
+    summary.push_str(&format!("Location: {}\n", score.location.address));
+    summary.push_str(&format!(
+        "Coordinates: {}, {}\n",
+        score.location.latitude, score.location.longitude
+    ));
+    summary.push_str(&format!("Radius: {} km\n\n", radius));
+    summary.push_str(&format!(
+        "OVERALL SCORE: {:.1}/100\n\n",
+        score.overall_score
+    ));
+    summary.push_str("--- Category Breakdown ---\n");
+    for category in &score.breakdown {
+        summary.push_str(&format_category_row(category));
+        summary.push('\n');
+    }
+    summary
+}
+
+/// Prints a location score as a colored terminal summary.
+fn print_score_summary(score: &mapradar::models::LocationScore, radius: f64) {
+    println!("\n{}", "=== Location Score ===".blue().bold());
+    println!("Location: {}", score.location.address);
+    println!(
+        "Coordinates: {}, {}",
+        score.location.latitude, score.location.longitude
+    );
+    println!("Radius: {} km\n", radius);
+    println!(
+        "{} {:.1}/100\n",
+        "OVERALL SCORE:".green().bold(),
+        score.overall_score
+    );
+    println!("{}", "--- Category Breakdown ---".blue());
+    for category in &score.breakdown {
+        println!("{}", format_category_row(category));
+    }
+    println!();
+}
+
 #[derive(Parser)]
 #[command(name = "mapradar")]
 #[command(about = "CLI for Mapradar Location Intelligence", long_about = None)]
 struct Cli {
-    #[arg(short, long, env = "MAPRADAR_API_KEY")]
+    /// Google Maps API key. Can also be supplied through MAPRADAR_API_KEY.
+    #[arg(short, long, env = "MAPRADAR_API_KEY", hide_env_values = true)]
     api_key: String,
 
     #[command(subcommand)]
@@ -64,7 +144,7 @@ enum Commands {
         #[arg(short, long, default_value_t = 1000.0)]
         radius: f64,
 
-        /// Type of amenity (bank, hospital, school, etc.)
+        /// Comma-separated amenity types; run with an invalid value to see the complete list
         #[arg(short, long, default_value = "bank")]
         r#type: String,
 
@@ -103,7 +183,7 @@ enum Commands {
 
         #[arg(
             long,
-            help = "Mode of travel (drive, walk, bicycle, motorcycle, transit)",
+            help = "Mode of travel (drive, walk, bicycle, transit, two-wheeler, or a regional alias)",
             default_value = "drive"
         )]
         mode: String,
@@ -175,8 +255,8 @@ enum Commands {
         )]
         radius: f64,
 
-        /// Output format (json, geojson, csv, kml)
-        #[arg(short, long, default_value = "json")]
+        /// Output format (text, json, geojson, csv, kml)
+        #[arg(short, long, default_value = "text")]
         format: String,
 
         /// Output file path (optional, prints to stdout if omitted)
@@ -220,24 +300,16 @@ async fn main() {
             format,
             output,
         } => {
-            let service_types = r#type
-                .split(",")
-                .map(|type_str| match type_str.trim() {
-                    "bank" => ServiceType::Bank,
-                    "hospital" => ServiceType::Hospital,
-                    "school" => ServiceType::School,
-                    "restaurant" => ServiceType::Restaurant,
-                    "bus-stop" => ServiceType::BusStop,
-                    "market" => ServiceType::Market,
-                    "mall" => ServiceType::Mall,
-                    "fuel-station" => ServiceType::FuelStation,
-                    "train-station" => ServiceType::TrainStation,
-                    "taxi-stand" => ServiceType::TaxiStand,
-                    "landmark" => ServiceType::Landmark,
-                    "pharmacy" => ServiceType::Pharmacy,
-                    _ => ServiceType::Landmark, // Default fallback
-                })
-                .collect::<Vec<ServiceType>>();
+            let mut service_types = Vec::new();
+            for type_str in r#type.split(',') {
+                match type_str.trim().parse::<ServiceType>() {
+                    Ok(service_type) => service_types.push(service_type),
+                    Err(err) => {
+                        eprintln!("{} {}", "Error:".red().bold(), err);
+                        process::exit(1);
+                    }
+                }
+            }
 
             let query = if let Some(latitude_val) = latitude {
                 if let Some(longitude_val) = longitude {
@@ -249,17 +321,20 @@ async fn main() {
                     );
                     process::exit(1);
                 }
+            } else if let Some(address_val) = address {
+                SearchQuery::from_address(address_val)
             } else {
-                if let Some(address_val) = address {
-                    SearchQuery::from_address(address_val)
-                } else {
-                    eprintln!(
-                        "{} Either address or coordinates must be provided",
-                        "Error:".red().bold()
-                    );
-                    process::exit(1);
-                }
+                eprintln!(
+                    "{} Either address or coordinates must be provided",
+                    "Error:".red().bold()
+                );
+                process::exit(1);
             };
+
+            if let Err(msg) = validate_format(&format, &["json", "geojson", "csv", "kml"]) {
+                eprintln!("{} {}", "Error:".red().bold(), msg);
+                process::exit(1);
+            }
 
             if let Some(file_path) = &output
                 && let Err(msg) = validate_extension(file_path, &format)
@@ -273,6 +348,10 @@ async fn main() {
                 .await
             {
                 Ok(intel) => {
+                    for failure in &intel.failed_lookups {
+                        eprintln!("{} {}", "Warning:".yellow().bold(), failure);
+                    }
+
                     let out_string = if format.to_lowercase() == "json" {
                         serde_json::to_string_pretty(&intel).unwrap()
                     } else if let Ok(export_fmt) = format.parse::<mapradar::export::ExportFormat>()
@@ -318,12 +397,12 @@ async fn main() {
             dest_lng,
             mode,
         } => {
-            let api_mode = match mode.to_lowercase().as_str() {
-                "walk" | "walking" => "WALK",
-                "bicycle" => "BICYCLE",
-                "motorcycle" | "bike" | "okada" | "keke" => "TWO_WHEELER",
-                "transit" | "train" | "bus" | "brt" | "danfo" => "TRANSIT",
-                _ => "DRIVE",
+            let resolved_mode = match mapradar::utils::resolve_travel_mode(&mode) {
+                Ok(mode) => mode.to_string(),
+                Err(err) => {
+                    eprintln!("{} {}", "Error:".red().bold(), err);
+                    process::exit(1);
+                }
             };
 
             let params = TravelParameters {
@@ -333,7 +412,7 @@ async fn main() {
                 destination_latitude: dest_lat,
                 destination_longitude: dest_lng,
                 destination_address: dest_addr,
-                travel_mode: Some(api_mode.to_string()),
+                travel_mode: Some(resolved_mode),
             };
 
             match client.calculate_travel_distance_async(params).await {
@@ -443,6 +522,11 @@ async fn main() {
                 process::exit(1);
             };
 
+            if let Err(msg) = validate_format(&format, &["text", "json", "geojson", "csv", "kml"]) {
+                eprintln!("{} {}", "Error:".red().bold(), msg);
+                process::exit(1);
+            }
+
             if let Some(file_path) = &output
                 && let Err(msg) = validate_extension(file_path, &format)
             {
@@ -452,50 +536,21 @@ async fn main() {
 
             match client.score_location_async(query, radius).await {
                 Ok(score) => {
-                    if format.to_lowercase() == "json" && output.is_none() {
-                        // Print the default custom UI for json since Score doesn't use raw json in the CLI usually
-                        println!("\n{}", "=== Location Score ===".blue().bold());
-                        println!("Location: {}", score.location.address);
-                        println!(
-                            "Coordinates: {}, {}",
-                            score.location.latitude, score.location.longitude
-                        );
-                        println!("Radius: {} km\n", radius);
-
-                        println!(
-                            "{} {:.1}/100\n",
-                            "OVERALL SCORE:".green().bold(),
-                            score.overall_score
-                        );
-
-                        println!("{}", "--- Category Breakdown ---".blue());
-                        for cat in score.breakdown {
-                            let avg_rating = if let Some(r) = cat.average_rating {
-                                format!("{:.1}", r)
-                            } else {
-                                "N/A".to_string()
-                            };
-
-                            println!(
-                                "{:<15} | Score: {:>5.1} | Count: {:>2} | Nearest: {:>4.1} km | Avg Rating: {}",
-                                cat.category,
-                                cat.score,
-                                cat.count_within_radius,
-                                cat.nearest_distance_km,
-                                avg_rating
-                            );
-                        }
-                        println!();
+                    if format.to_lowercase() == "text" && output.is_none() {
+                        print_score_summary(&score, radius);
                     } else {
-                        let out_string = if format.to_lowercase() == "json" {
-                            serde_json::to_string_pretty(&score).unwrap()
-                        } else if let Ok(export_fmt) =
-                            format.parse::<mapradar::export::ExportFormat>()
-                        {
-                            mapradar::export::export_score(&score, export_fmt)
-                        } else {
-                            eprintln!("{} Invalid format: {}", "Error:".red().bold(), format);
-                            process::exit(1);
+                        let out_string = match format.to_lowercase().as_str() {
+                            "text" => render_score_summary(&score, radius),
+                            "json" => serde_json::to_string_pretty(&score).unwrap(),
+                            _ => match format.parse::<mapradar::export::ExportFormat>() {
+                                Ok(export_fmt) => {
+                                    mapradar::export::export_score(&score, export_fmt)
+                                }
+                                Err(err) => {
+                                    eprintln!("{} {}", "Error:".red().bold(), err);
+                                    process::exit(1);
+                                }
+                            },
                         };
 
                         if let Some(file_path) = output {
@@ -525,5 +580,25 @@ async fn main() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn api_key_help_hides_the_environment_value() {
+        let command = Cli::command();
+        let api_key = command
+            .get_arguments()
+            .find(|argument| argument.get_id() == "api_key")
+            .expect("the CLI must expose an api-key argument");
+
+        assert!(
+            api_key.is_hide_env_values_set(),
+            "API keys from MAPRADAR_API_KEY must never appear in --help output"
+        );
     }
 }

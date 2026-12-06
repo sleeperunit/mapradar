@@ -12,7 +12,7 @@ use serde_json::Value;
 impl super::MapradarClient {
     #[cfg(not(feature = "python"))]
     pub fn new(api_key: String) -> Self {
-        Self::_new(api_key)
+        Self::build(api_key)
     }
 
     pub fn rpc_response<T: serde::Serialize>(
@@ -21,10 +21,15 @@ impl super::MapradarClient {
         result: Result<T, GeoError>,
     ) -> JsonRpcResponse {
         match result {
-            Ok(data) => {
-                let result_val = serde_json::to_value(&data).unwrap_or_default();
-                JsonRpcResponse::new(id, Some(result_val), None)
-            }
+            Ok(data) => match serde_json::to_value(&data) {
+                Ok(result_val) => JsonRpcResponse::new(id, Some(result_val), None),
+                Err(err) => {
+                    let geo_err = GeoError::ParseError(err);
+                    let rpc_err =
+                        JsonRpcError::new(geo_err.json_rpc_code(), geo_err.to_string(), None);
+                    JsonRpcResponse::new(id, None, Some(rpc_err))
+                }
+            },
             Err(err) => {
                 let rpc_err = JsonRpcError::new(err.json_rpc_code(), err.to_string(), None);
                 JsonRpcResponse::new(id, None, Some(rpc_err))
@@ -152,20 +157,7 @@ impl super::MapradarClient {
         }
 
         let url = "https://places.googleapis.com/v1/places:searchNearby";
-        let google_type = match service_type {
-            ServiceType::BusStop => "bus_station",
-            ServiceType::Market => "supermarket",
-            ServiceType::School => "school",
-            ServiceType::Mall => "shopping_mall",
-            ServiceType::Hospital => "hospital",
-            ServiceType::Bank => "bank",
-            ServiceType::Restaurant => "restaurant",
-            ServiceType::FuelStation => "gas_station",
-            ServiceType::TrainStation => "train_station",
-            ServiceType::TaxiStand => "taxi_stand",
-            ServiceType::Landmark => "tourist_attraction",
-            ServiceType::Pharmacy => "pharmacy",
-        };
+        let google_type = service_type.google_place_type();
 
         let body = serde_json::json!({
             "includedTypes": [google_type],
@@ -291,18 +283,23 @@ impl super::MapradarClient {
         let results = futures::future::join_all(futures).await;
 
         let mut all_services = Vec::new();
-        let mut errors = Vec::new();
+        let mut failed_lookups = Vec::new();
 
-        for result in results {
+        for (&service_type, result) in service_types.iter().zip(results) {
             match result {
                 Ok(services) => all_services.extend(services),
-                Err(err) => errors.push(err),
+                Err(err) => failed_lookups.push(format!("{}: {}", service_type.slug(), err)),
             }
         }
 
-        if all_services.is_empty() && !errors.is_empty() {
-            // All requests failed or yielded nothing because of an error
-            return Err(errors.into_iter().next().unwrap());
+        // Nothing usable came back, so the failure is the result. Otherwise the
+        // partial result is returned with the failures recorded on it, so
+        // callers can tell the picture is incomplete.
+        if all_services.is_empty() && !failed_lookups.is_empty() {
+            return Err(GeoError::ApiError {
+                status: "NEARBY_SEARCH_FAILED".to_string(),
+                message: failed_lookups.join("; "),
+            });
         }
 
         all_services.sort_by(|service_a, service_b| {
@@ -312,7 +309,7 @@ impl super::MapradarClient {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
-        Ok(LocationIntelligence::new(location, all_services))
+        Ok(LocationIntelligence::new(location, all_services).with_failed_lookups(failed_lookups))
     }
 
     pub async fn calculate_travel_distance_async(
@@ -371,23 +368,9 @@ impl super::MapradarClient {
 
         let url = "https://routes.googleapis.com/directions/v2:computeRoutes";
 
-        let raw_mode = travel_distance_params
-            .travel_mode
-            .unwrap_or_else(|| "DRIVE".to_string())
-            .to_uppercase();
-
-        let travel_mode_api = match raw_mode.as_str() {
-            // Two-wheelers and three-wheelers
-            "OKADA" | "KEKE" | "MOTORCYCLE" | "AUTO" | "RICKSHAW" | "TUKTUK" | "OJEK" | "BAJAJ"
-            | "BECAK" => "TWO_WHEELER",
-            // Transit vehicles
-            "DANFO" | "BRT" | "ANGKOT" | "BUSWAY" | "METRO" | "LOCAL_TRAIN" => "TRANSIT",
-            "WALK" => "WALK",
-            "BICYCLE" => "BICYCLE",
-            "DRIVE" => "DRIVE",
-            "TRANSIT" => "TRANSIT",
-            "TWO_WHEELER" => "TWO_WHEELER",
-            _ => &raw_mode,
+        let travel_mode_api = match travel_distance_params.travel_mode.as_deref() {
+            Some(mode) => crate::utils::resolve_travel_mode(mode)?,
+            None => "DRIVE",
         };
 
         let body = serde_json::json!({
@@ -454,22 +437,14 @@ impl super::MapradarClient {
         query: SearchQuery,
         radius_km: f64,
     ) -> Result<crate::models::LocationScore, GeoError> {
-        let all_types = vec![
-            ServiceType::Bank,
-            ServiceType::Hospital,
-            ServiceType::School,
-            ServiceType::Restaurant,
-            ServiceType::Market,
-            ServiceType::Mall,
-            ServiceType::Pharmacy,
-            ServiceType::BusStop,
-            ServiceType::FuelStation,
-        ];
+        let all_types = ServiceType::ALL.to_vec();
 
         let intel = self
-            .fetch_intelligence_async(query, all_types, radius_km, 20)
+            .fetch_intelligence_async(query, all_types.clone(), radius_km, 20)
             .await?;
 
-        Ok(crate::scoring::compute_location_score(&intel, radius_km))
+        Ok(crate::scoring::compute_location_score(
+            &intel, &all_types, radius_km,
+        ))
     }
 }
