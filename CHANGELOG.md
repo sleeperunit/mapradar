@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-06
+
+### Changed
+
+- Migrated repository links, author metadata, and documentation contacts to `sleeperunit`.
+
 ## [0.6.0] - 2026-08-14
 
 ### Breaking Changes
@@ -101,5 +107,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 - Initial CLI and Place Details integration
 
-[Unreleased]: https://github.com/iamprecieee/mapradar/compare/v0.6.0...HEAD
-[0.6.0]: https://github.com/iamprecieee/mapradar/compare/v0.5.0...v0.6.0
+[Unreleased]: https://github.com/sleeperunit/mapradar/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/sleeperunit/mapradar/compare/v0.6.0...v0.6.1
+[0.6.0]: https://github.com/sleeperunit/mapradar/compare/v0.5.0...v0.6.0

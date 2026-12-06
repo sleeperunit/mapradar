@@ -18,7 +18,7 @@ We pledge to make participation harassment-free for everyone.
 
 ## Enforcement
 
-Report to **emmypresh777@gmail.com**. Complaints reviewed promptly.
+Report to **preciousiheanyi.dev@gmail.com**. Complaints reviewed promptly.
 
 ## Attribution
 

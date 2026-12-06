@@ -1,11 +1,12 @@
 [package]
 name = "mapradar"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
-authors = ["iamprecieee"]
+authors = ["Precious I. <preciousiheanyi.dev@gmail.com>"]
 description = "Turn addresses into coordinates and find nearby amenities using Google Maps API"
 license = "MIT"
-repository = "https://github.com/iamprecieee/mapradar"
+repository = "https://github.com/sleeperunit/mapradar"
+homepage = "https://github.com/sleeperunit/mapradar"
 readme = "README.md"
 keywords = ["geocoding", "location", "maps", "places", "cli"]
 categories = ["api-bindings", "web-programming"]

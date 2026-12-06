@@ -3,7 +3,7 @@
 ## Quick Start
 
 ```bash
-git clone https://github.com/iamprecieee/mapradar
+git clone https://github.com/sleeperunit/mapradar
 cd mapradar
 cargo test --no-default-features
 ```

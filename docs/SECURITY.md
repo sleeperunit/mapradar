@@ -36,7 +36,7 @@ Mapradar protects API keys and ensures secure RPC communication for location int
 
 ## Vulnerability Disclosure
 
-**Email:** emmypresh777@gmail.com
+**Email:** preciousiheanyi.dev@gmail.com
 
 Do not file public issues for security vulnerabilities.
 
